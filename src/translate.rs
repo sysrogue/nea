@@ -45,6 +45,7 @@ const MAX_BATCH_ITEMS: usize = 64;
 pub enum ContextAction {
     TranslatePage,
     TranslateSelection(String),
+    ToggleBackgroundPlay(String),
 }
 
 /// What the injected page script sends back via `chrome.webview.postMessage`.
@@ -168,6 +169,37 @@ pub fn attach(webview: &ICoreWebView2, env: &ICoreWebView2Environment, tab_id: u
                         &mut item_tok,
                     );
                     let _ = items.InsertValueAtIndex(count, &page_item);
+                    count += 1;
+                }
+
+                // Background playback toggle for the current site (persisted list).
+                let host = crate::youtube_keepalive::normalize_host(&uri);
+                if !host.is_empty() {
+                    let listed = crate::youtube_keepalive::is_listed(&uri);
+                    let bg_label = if listed {
+                        format!("Arka planda oynatmadan çıkar ({host})")
+                    } else {
+                        format!("Arka planda oynatmaya ekle ({host})")
+                    };
+                    if let Ok(bg_item) = env9.CreateContextMenuItem(
+                        &HSTRING::from(bg_label),
+                        None,
+                        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                    ) {
+                        let uri_copy = uri.clone();
+                        let mut item_tok = 0i64;
+                        let _ = bg_item.add_CustomItemSelected(
+                            &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                                web::push(web::Event::TranslateAction(
+                                    tab_id,
+                                    ContextAction::ToggleBackgroundPlay(uri_copy.clone()),
+                                ));
+                                Ok(())
+                            })),
+                            &mut item_tok,
+                        );
+                        let _ = items.InsertValueAtIndex(count, &bg_item);
+                    }
                 }
 
                 Ok(())
@@ -191,6 +223,7 @@ pub fn run_action(webview: &ICoreWebView2, action: ContextAction) {
                 inject::js_string(DEFAULT_TARGET_LANG)
             )
         }
+        ContextAction::ToggleBackgroundPlay(_) => return,
     };
     let script = inject::fill(
         SCRIPT,

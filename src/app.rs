@@ -134,6 +134,7 @@ const MENU_CLOSE_OTHERS: usize = 14;
 const MENU_SHIELD: usize = 15;
 const MENU_POPUPS: usize = 16;
 const MENU_DETACH: usize = 17;
+const MENU_BG_PLAY: usize = 18;
 const MENU_SPLIT: usize = 40;
 const MENU_UNSPLIT: usize = 41;
 const MENU_TAB_LAYOUT: usize = 42;
@@ -199,6 +200,8 @@ struct App {
     collapsed: bool,
     /// The column shows the icons only (`tabbar::layout_compact`).
     compact: bool,
+    /// Vertical tab-column scroll offset in physical pixels (0 = top).
+    sidebar_scroll: i32,
     layout: tabbar::Layout,
     surface: gfx::Surface,
     motion: tabbar::Motion,
@@ -457,6 +460,7 @@ pub fn run() -> windows::core::Result<()> {
     crate::diag::set_window(hwnd);
     crate::updater::notify(hwnd.0 as isize, update_ui::WM_APP_UPDATE);
     crate::updater::start(&settings);
+    crate::youtube_keepalive::sync_hosts(&settings.background_play);
     let bench_on = crate::bench::wanted(settings.bench_enabled);
     crate::journal::set_enabled(settings.usage_log);
 
@@ -507,6 +511,7 @@ pub fn run() -> windows::core::Result<()> {
         vertical: session.vertical_tabs,
         collapsed: session.sidebar_collapsed,
         compact: session.sidebar_compact,
+        sidebar_scroll: 0,
         layout: Default::default(),
         surface: Default::default(),
         motion: {
@@ -1081,18 +1086,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         // A two-finger swipe on a precision touchpad comes as a horizontal
         // wheel, and a mouse has Shift+wheel: over the strip, both go
-        // between spaces.
+        // between spaces. Plain vertical wheel over the side tab column scrolls it.
         WM_MOUSEHWHEEL | WM_MOUSEWHEEL => {
             let horizontal = msg == WM_MOUSEHWHEEL;
             let shift = wparam.0 & 0x0004 != 0; // MK_SHIFT
-            if !horizontal && !shift {
-                return default();
-            }
             let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
             let mut point =
                 POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 };
             unsafe {
                 let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point);
+            }
+            if !horizontal && !shift {
+                return match with_app(|app| app.sidebar_wheel(point.x, point.y, delta)) {
+                    Some(true) => LRESULT(0),
+                    _ => default(),
+                };
             }
             match with_app(|app| app.space_wheel(point.x, point.y, delta, horizontal)) {
                 Some(true) => LRESULT(0),
@@ -1354,8 +1362,60 @@ impl App {
             self.settings.show_address_bar,
         );
         self.place_bookmarks();
+        self.sidebar_scroll = self.layout.apply_vertical_scroll(self.sidebar_scroll, self.scale);
         if self.fullscreen.on() {
             self.layout = fullscreen_ui::fullscreen_layout(width, height, self.vertical);
+        }
+    }
+
+    /// Mouse wheel over the vertical tab column: scrolls the tab list smoothly
+    /// without triggering tab slide tweens.
+    fn sidebar_wheel(&mut self, x: i32, y: i32, delta: i32) -> bool {
+        if self.locked()
+            || !self.layout.vertical
+            || self.layout.scroll_max <= 0
+            || !self.layout.strip.contains(x, y)
+        {
+            return false;
+        }
+        // Standard wheel notch = 120; scroll ~64 logical px per notch.
+        let step = (-(delta as f32) / 120.0 * 64.0 * self.scale).round() as i32;
+        if step == 0 {
+            return true;
+        }
+        let next = (self.sidebar_scroll + step).clamp(0, self.layout.scroll_max);
+        if next != self.sidebar_scroll {
+            self.sidebar_scroll = next;
+            self.motion.swap_tabs();
+            self.relayout_soft();
+            self.set_hover(self.layout.hit(x, y));
+        }
+        true
+    }
+
+    /// Keeps the active tab visible inside the vertical scroll viewport when
+    /// switching tabs via keyboard/omnibar or opening a new tab.
+    fn ensure_tab_visible(&mut self, id: u64) {
+        if !self.layout.vertical || self.layout.scroll_max <= 0 || self.layout.scroll_viewport.height() <= 0 {
+            return;
+        }
+        let Some(item) = self.layout.items.iter().find(|i| i.id == id && !i.hidden) else { return };
+        let vp = self.layout.scroll_viewport;
+        let pad = (4.0 * self.scale).round() as i32;
+        let delta = if item.rect.top < vp.top + pad {
+            item.rect.top - (vp.top + pad)
+        } else if item.rect.bottom > vp.bottom - pad {
+            item.rect.bottom - (vp.bottom - pad)
+        } else {
+            0
+        };
+        if delta != 0 {
+            let next = (self.sidebar_scroll + delta).clamp(0, self.layout.scroll_max);
+            if next != self.sidebar_scroll {
+                self.sidebar_scroll = next;
+                self.motion.swap_tabs();
+                self.relayout_soft();
+            }
         }
     }
 
@@ -1796,6 +1856,7 @@ impl App {
             if unfolds || self.layout.zoom.map(|z| z.percent) != self.zoom_shown() {
                 self.relayout_soft();
             }
+            self.ensure_tab_visible(id);
             self.show_look(id);
             self.show_active();
             self.look_wait(id);
@@ -2415,9 +2476,59 @@ impl App {
             Event::Extension(event) => self.on_extension_event(event),
             Event::Notify(id, message) => self.on_notify(id, message),
             Event::ImportPasswords => self.import_from_page(),
-            Event::TranslateAction(id, action) => {
-                if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live) {
-                    crate::translate::run_action(&web.webview, action);
+            Event::TranslateAction(id, action) => match action {
+                crate::translate::ContextAction::ToggleBackgroundPlay(uri) => {
+                    self.toggle_background_play(Some(id), &uri);
+                }
+                other => {
+                    if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live) {
+                        crate::translate::run_action(&web.webview, other);
+                    }
+                }
+            },
+        }
+    }
+
+    fn toggle_background_play(&mut self, tab_id: Option<u64>, url: &str) {
+        if let Some(id) = tab_id
+            && self.tabs.get(id).is_some_and(|t| t.private)
+        {
+            return;
+        }
+        let host = crate::youtube_keepalive::normalize_host(url);
+        if host.is_empty() {
+            return;
+        }
+        let added = if let Some(existing) =
+            crate::youtube_keepalive::matching_entry(&self.settings.background_play, url).map(str::to_string)
+        {
+            self.settings.background_play.remove(&existing);
+            false
+        } else {
+            self.settings.background_play.insert(host.clone());
+            true
+        };
+        crate::youtube_keepalive::sync_hosts(&self.settings.background_play);
+        self.save_settings();
+
+        let msg = if added {
+            format!("{host} arka planda oynatma listesine eklendi")
+        } else {
+            format!("{host} arka planda oynatma listesinden çıkarıldı")
+        };
+        if let Some(id) = tab_id
+            && let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live)
+        {
+            if added {
+                crate::youtube_keepalive::apply_now(&web.webview);
+            }
+            crate::inject::execute(&web.webview, &crate::inject::toast_script(&msg));
+        } else if added {
+            for tab in self.tabs.all() {
+                if crate::youtube_keepalive::is_listed(&tab.url)
+                    && let Live::Ready(web) = &tab.live
+                {
+                    crate::youtube_keepalive::apply_now(&web.webview);
                 }
             }
         }
@@ -3069,6 +3180,8 @@ impl App {
         let Some(tab) = self.tabs.get(id) else { return };
         let pinned = tab.pinned;
         let awake = self.keeps_awake(&tab.url);
+        let bg_host = if tab.private { String::new() } else { crate::youtube_keepalive::normalize_host(&tab.url) };
+        let bg_play = (!bg_host.is_empty()).then(|| crate::youtube_keepalive::is_listed(&tab.url));
         let site = if tab.private { "" } else { shield::site_key(&tab.url) };
         let shielded = (!site.is_empty()).then(|| !self.settings.shield_disabled.contains(site));
         // Offered in private tabs too: there the choice is not saved.
@@ -3082,6 +3195,9 @@ impl App {
             .enabled(self.tabs.count() > 1);
         menu.check(MENU_MUTE, "Mute tab", tab.muted);
         menu.check(MENU_KEEP_AWAKE, "Keep site awake (uses more memory)", awake);
+        if let Some(on) = bg_play {
+            menu.check(MENU_BG_PLAY, "Arka planda oynatmaya izin ver", on);
+        }
         if let Some(on) = shielded {
             menu.check(MENU_SHIELD, "Block ads on this site", on);
         }
@@ -3138,6 +3254,11 @@ impl App {
             MENU_DUPLICATE => self.run(Command::DuplicateTab),
             MENU_MUTE => self.toggle_mute(id),
             MENU_KEEP_AWAKE => self.run(Command::KeepAwake),
+            MENU_BG_PLAY => {
+                if let Some(url) = self.tabs.get(id).filter(|t| !t.private).map(|t| t.url.clone()) {
+                    self.toggle_background_play(Some(id), &url);
+                }
+            }
             MENU_SHIELD => self.run(Command::ToggleShield),
             MENU_POPUPS => self.run(Command::TogglePopups),
             MENU_CLOSE => self.close_tab(id),

@@ -75,6 +75,7 @@ impl App {
             }
         }
         crate::updater::configure(&self.settings);
+        crate::youtube_keepalive::sync_hosts(&self.settings.background_play);
         crate::journal::set_enabled(self.settings.usage_log);
         if bench_changed {
             crate::bench::set_enabled(self.hwnd, crate::bench::wanted(self.settings.bench_enabled));

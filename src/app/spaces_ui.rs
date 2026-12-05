@@ -595,6 +595,7 @@ impl App {
             self.settings.show_address_bar,
         );
         self.place_bookmarks_in(&mut layout);
+        layout.apply_vertical_scroll(0, self.scale);
         layout
     }
 

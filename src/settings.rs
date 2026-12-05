@@ -54,6 +54,10 @@ pub struct Settings {
     pub memory_pressure_percent: u32,
     /// Hosts that never sleep nor get discarded (they cost more memory).
     pub keep_awake: BTreeSet<String>,
+    /// Hosts allowed to keep playing media in the background (tab switch / Alt-Tab / minimize).
+    /// Defaults to `youtube.com` so existing profiles inherit it automatically.
+    #[serde(default = "crate::youtube_keepalive::default_hosts")]
+    pub background_play: BTreeSet<String>,
     /// Hosts where ad and tracker blocking is off (it is on everywhere else).
     pub shield_disabled: BTreeSet<String>,
     /// Sites (same key as `shield_disabled`) that may open windows on their
@@ -112,6 +116,7 @@ impl Default for Settings {
             live_tabs_limit: 0,
             memory_pressure_percent: 85,
             keep_awake: BTreeSet::new(),
+            background_play: crate::youtube_keepalive::default_hosts(),
             shield_disabled: BTreeSet::new(),
             popups_allowed: BTreeSet::new(),
             block_trackers: true,
@@ -139,6 +144,7 @@ impl Default for Settings {
 /// this site") nor for the update address: those stay as the app has them.
 pub fn from_window(current: &Settings, edited: Settings) -> Settings {
     Settings {
+        background_play: current.background_play.clone(),
         shield_disabled: current.shield_disabled.clone(),
         popups_allowed: current.popups_allowed.clone(),
         passwords_never: current.passwords_never.clone(),

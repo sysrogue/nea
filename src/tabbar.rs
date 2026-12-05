@@ -285,6 +285,13 @@ pub struct Layout {
     /// the address pill, the controls and the window's buttons. Under the
     /// tabs of a top strip, and over the column.
     pub toolbar: bool,
+    /// Vertical column: scrollable viewport for the tab list (excludes fixed top
+    /// controls/bookmarks and bottom footer buttons). Empty on top strip.
+    pub scroll_viewport: Rect,
+    /// Vertical column: current vertical scroll offset in pixels (0 = top).
+    pub scroll_y: i32,
+    /// Vertical column: maximum vertical scroll offset in pixels (0 = fits without scrolling).
+    pub scroll_max: i32,
 }
 
 /// The zoom level and where it shows.
@@ -1101,6 +1108,69 @@ impl Layout {
         self.vertical && !self.compact && !self.toolbar
     }
 
+    /// Computes the vertical scroll viewport and applies `scroll_y` to the
+    /// column's scrollable items (tabs, group labels, new-tab button).
+    /// Returns the clamped scroll offset.
+    pub fn apply_vertical_scroll(&mut self, scroll_y: i32, scale: f32) -> i32 {
+        self.scroll_viewport = Rect::default();
+        self.scroll_y = 0;
+        self.scroll_max = 0;
+        if !self.vertical || self.strip.width() == 0 {
+            return 0;
+        }
+        let m = Metrics { scale };
+        let top_pad = m.px(if self.compact || self.toolbar { 6 } else { 8 });
+        let top = if self.bookmarks.area.height() > 0 && self.bookmarks.tiles {
+            self.bookmarks.area.bottom
+        } else if !self.toolbar
+            && let Some(addr) = self.address
+        {
+            addr.bottom + top_pad
+        } else {
+            self.strip.top + top_pad
+        };
+        let bottom = if self.gear_at_foot() && self.settings.height() > 0 {
+            (self.settings.top - m.px(6)).max(top)
+        } else if let Some(space) = self.space_mark {
+            (space.top - m.px(6)).max(top)
+        } else {
+            (self.strip.bottom - m.px(6)).max(top)
+        };
+        let viewport = Rect::new(self.strip.left, top, self.strip.right, bottom);
+        self.scroll_viewport = viewport;
+
+        let content_bottom = self
+            .items
+            .iter()
+            .filter(|i| !i.hidden)
+            .map(|i| i.rect.bottom)
+            .chain(self.labels.iter().map(|l| l.rect.bottom))
+            .chain(std::iter::once(self.new_tab.bottom))
+            .max()
+            .unwrap_or(top);
+        let max_scroll = (content_bottom - viewport.bottom).max(0);
+        let clamped = scroll_y.clamp(0, max_scroll);
+        self.scroll_y = clamped;
+        self.scroll_max = max_scroll;
+        if clamped != 0 {
+            let shift = |r: &mut Rect| {
+                r.top -= clamped;
+                r.bottom -= clamped;
+            };
+            for item in &mut self.items {
+                shift(&mut item.rect);
+                if let Some(c) = &mut item.close {
+                    shift(c);
+                }
+            }
+            for label in &mut self.labels {
+                shift(&mut label.rect);
+            }
+            shift(&mut self.new_tab);
+        }
+        clamped
+    }
+
     pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
         if let Some(button) = self.frame.button_at(x, y) {
             return Some(Hit::Window(button));
@@ -1143,6 +1213,9 @@ impl Layout {
         }
         if self.space_mark.is_some_and(|r| r.contains(x, y)) {
             return Some(Hit::SpaceMark);
+        }
+        if self.vertical && self.scroll_viewport.height() > 0 && !self.scroll_viewport.contains(x, y) {
+            return None;
         }
         if let Some(label) = self.labels.iter().find(|l| l.rect.contains(x, y)) {
             return Some(Hit::Group(label.id));
@@ -1270,7 +1343,13 @@ fn paint_strip(g: &Painter, p: &Paint) {
 /// smallest width, run on under the buttons: they are cut short of them. A list sliding between spaces is cut
 /// to it too.
 pub fn tabs_area(layout: &Layout, scale: f32) -> RectF {
-    if layout.vertical || layout.strip.width() == 0 {
+    if layout.strip.width() == 0 {
+        return RectF::from(layout.strip);
+    }
+    if layout.vertical {
+        if layout.scroll_viewport.height() > 0 {
+            return RectF::from(layout.scroll_viewport);
+        }
         return RectF::from(layout.strip);
     }
     if layout.address.is_none() {
@@ -1290,6 +1369,9 @@ pub fn list_rows(layout: &Layout) -> Option<(i32, i32)> {
     if !layout.vertical || layout.strip.width() == 0 {
         return None;
     }
+    if layout.scroll_viewport.height() > 0 {
+        return Some((layout.scroll_viewport.top, layout.scroll_viewport.bottom));
+    }
     let rects = layout.items.iter().map(|i| i.rect).chain(layout.labels.iter().map(|l| l.rect));
     let rows = rects.chain([layout.new_tab]).filter(|r| r.height() > 0);
     rows.fold(None, |rows: Option<(i32, i32)>, r| match rows {
@@ -1303,6 +1385,27 @@ pub fn list_rows(layout: &Layout) -> Option<(i32, i32)> {
 /// draws the neighbour space's list this way too, beside this one.
 pub fn paint_tab_list(g: &Painter, p: &Paint) {
     g.clip(tabs_area(p.layout, p.scale), |g| g.offset(p.tabs_dx, 0.0, |g| paint_list(g, p)));
+    paint_vertical_scrollbar(g, p);
+}
+
+fn paint_vertical_scrollbar(g: &Painter, p: &Paint) {
+    let layout = p.layout;
+    if !layout.vertical || layout.scroll_max <= 0 || layout.scroll_viewport.height() <= 0 {
+        return;
+    }
+    let vp = layout.scroll_viewport;
+    let view_h = vp.height() as f32;
+    let content_h = view_h + layout.scroll_max as f32;
+    let min_thumb = 24.0 * p.scale;
+    let thumb_h = (view_h * (view_h / content_h)).max(min_thumb).min(view_h);
+    let track_h = (view_h - thumb_h).max(1.0);
+    let frac = (layout.scroll_y as f32 / layout.scroll_max as f32).clamp(0.0, 1.0);
+    let top = vp.top as f32 + frac * track_h;
+    let w = (3.0 * p.scale).max(2.0);
+    let right = vp.right as f32 - (2.0 * p.scale).max(1.0);
+    let rect = RectF::new(right - w, top, right, top + thumb_h);
+    let color = Color::from(p.palette.ink_asleep).with_alpha(if p.palette.dark { 0.45 } else { 0.35 });
+    g.round(rect, w / 2.0, color);
 }
 
 fn paint_list(g: &Painter, p: &Paint) {
@@ -2604,3 +2707,44 @@ pub fn changed_area(old: &Sheet, new: &Sheet) -> Option<RectF> {
 #[path = "../tests/unit/tabbar.rs"]
 #[rustfmt::skip]
 mod tests;
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+
+    #[test]
+    fn vertical_scroll_clamps_and_clips_hits() {
+        let tabs: Vec<TabInfo> = (1..=30)
+            .map(|id| TabInfo {
+                id,
+                label: "Tab",
+                initial: 'T',
+                pinned: false,
+                asleep: false,
+                loading: false,
+                private: false,
+                icon: None,
+                group: None,
+                address: None,
+            })
+            .collect();
+        let m = Metrics { scale: 1.0 };
+        let mut l = layout_chrome(&tabs, &[], 1200, 500, true, false, false, &m, Some(0), None, false, None, false);
+        let s0 = l.apply_vertical_scroll(0, 1.0);
+        assert_eq!(s0, 0);
+        assert!(l.scroll_max > 0);
+        assert!(l.scroll_viewport.bottom < l.settings.top);
+
+        // A point inside the footer area (over settings row) must not hit a scrolled-under tab
+        let foot_y = l.settings.top + 5;
+        let hit_in_footer = l.hit(20, foot_y);
+        assert!(!matches!(hit_in_footer, Some(Hit::Tab(_)) | Some(Hit::Close(_))));
+
+        // Scrolling down brings the last tab and new_tab into the viewport
+        let max = l.scroll_max;
+        let mut l2 = layout_chrome(&tabs, &[], 1200, 500, true, false, false, &m, Some(0), None, false, None, false);
+        let s1 = l2.apply_vertical_scroll(max + 500, 1.0);
+        assert_eq!(s1, max);
+        assert!(l2.new_tab.bottom <= l2.scroll_viewport.bottom + 1);
+    }
+}
