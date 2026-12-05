@@ -230,7 +230,9 @@ impl App {
     /// input, and a trim of a process that runs can drop a frame.
     fn trim_engine_at_rest(&mut self) {
         self.memory.engine_rested_at = Some(Instant::now());
-        let sound = self.tabs.all().any(|tab| matches!(&tab.live, super::Live::Ready(web) if web.is_playing_audio()));
+        let sound = self.tabs.all().any(|tab| {
+            matches!(&tab.live, super::Live::Ready(web) if web.is_playing_audio() || crate::youtube_keepalive::is_youtube(&tab.url))
+        });
         if !sound {
             let _ = self.trim_engine(true);
         }
@@ -301,8 +303,9 @@ impl App {
             // to 20 MB in a minute with an animation on screen, and a page
             // that scrolled at once after the trim lost no frame. Not while
             // a page plays sound (a video can drop a frame).
-            let sound =
-                self.tabs.all().any(|tab| matches!(&tab.live, super::Live::Ready(web) if web.is_playing_audio()));
+            let sound = self.tabs.all().any(|tab| {
+                matches!(&tab.live, super::Live::Ready(web) if web.is_playing_audio() || crate::youtube_keepalive::is_youtube(&tab.url))
+            });
             crate::web::trim_suspended(env, suspended, frozen, rest, !sound);
         }
         any
@@ -373,6 +376,7 @@ impl App {
         }
         let bounds = self.layout.content.win();
         if let Some(tab) = self.tabs.get_mut(id)
+            && !crate::youtube_keepalive::is_youtube(&tab.url)
             && let super::Live::Ready(web) = &mut tab.live
             && !web.is_shown()
         {

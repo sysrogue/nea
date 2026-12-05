@@ -179,7 +179,11 @@ impl App {
         self.cover.wanted = 0;
         let window = self.hwnd.0 as isize;
         for (id, pane) in self.shown_panes() {
-            let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live) else { continue };
+            let Some(tab) = self.tabs.get(id) else { continue };
+            if crate::youtube_keepalive::is_youtube(&tab.url) {
+                continue;
+            }
+            let Live::Ready(web) = &tab.live else { continue };
             if web.suspended || !web.is_shown() {
                 continue;
             }

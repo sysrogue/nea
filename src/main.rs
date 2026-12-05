@@ -68,6 +68,7 @@ mod tabbar;
 mod tabs;
 mod text_focus;
 mod tooltip;
+mod translate;
 mod unzip;
 mod update_sign;
 mod updater;
@@ -81,6 +82,7 @@ mod web;
 mod webstore;
 mod widgets;
 mod window_launch;
+mod youtube_keepalive;
 
 // Shared by the tests that use the real Credential Manager.
 #[cfg(all(test, nea_tests))]

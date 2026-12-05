@@ -58,11 +58,24 @@ impl App {
     /// them if asleep, and hides the rest.
     pub(super) fn show_active(&mut self) {
         // A minimized window hides its pages (refer to `memory_ui`), and so
-        // does a locked one (`lock_ui`): the pages keep running.
-        let wanted = if self.memory.pages_hidden() || self.locked() { Vec::new() } else { self.shown_panes() };
+        // does a locked one (`lock_ui`): the pages keep running. Keep YouTube
+        // tabs visible while minimized/covered (unless locked) so WebView2
+        // does not pause or stall video playback on Alt-Tab / minimize.
+        let locked = self.locked();
+        let wanted = if locked {
+            Vec::new()
+        } else if self.memory.pages_hidden() {
+            self.shown_panes()
+                .into_iter()
+                .filter(|(id, _)| self.tabs.get(*id).is_some_and(|t| crate::youtube_keepalive::is_youtube(&t.url)))
+                .collect()
+        } else {
+            self.shown_panes()
+        };
         // Every space: the page of the space just left is still on screen.
         let views: Vec<(u64, View)> = self.tabs.all().map(|t| (t.id, view_of(&t.live))).collect();
         let mut wake = Vec::new();
+        let mut kept_offscreen = false;
         for change in plan(&views, &wanted) {
             match change {
                 Change::Show(id, bounds) => {
@@ -73,11 +86,18 @@ impl App {
                 }
                 Change::Hide(id) => {
                     // A view left a moment ago goes when its picture is taken.
-                    if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live)
+                    if let Some(tab) = self.tabs.get_mut(id)
+                        && let Live::Ready(web) = &mut tab.live
                         && !web.held
                     {
-                        let _doing = crate::diag::doing(&"view:hide", id);
-                        web.hide();
+                        if !locked && crate::youtube_keepalive::is_youtube(&tab.url) {
+                            let _doing = crate::diag::doing(&"view:keepalive", id);
+                            web.keep_alive_offscreen();
+                            kept_offscreen = true;
+                        } else {
+                            let _doing = crate::diag::doing(&"view:hide", id);
+                            web.hide();
+                        }
                     }
                 }
                 Change::Wake(id) => wake.push(id),
@@ -85,6 +105,18 @@ impl App {
         }
         for id in wake {
             self.wake(id);
+        }
+        if kept_offscreen {
+            use windows::Win32::UI::{
+                Input::KeyboardAndMouse::{GetFocus, SetFocus},
+                WindowsAndMessaging::IsChild,
+            };
+            unsafe {
+                let focus = GetFocus();
+                if !focus.is_invalid() && focus != self.hwnd && IsChild(self.hwnd, focus).as_bool() {
+                    let _ = SetFocus(Some(self.hwnd));
+                }
+            }
         }
         self.keyboard_off_hidden_views();
         self.update_title();

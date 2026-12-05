@@ -82,6 +82,8 @@ pub enum Event {
     Notify(u64, crate::notify_watch::Message),
     /// Nea's "Import passwords" item of a page's context menu (`context_menu`).
     ImportPasswords,
+    /// The user clicked a Translate item in the WebView2 right-click menu.
+    TranslateAction(u64, crate::translate::ContextAction),
 }
 
 impl Event {
@@ -114,6 +116,7 @@ impl Event {
             Event::Scrolled(..) => &"event:Scrolled",
             Event::Notify(..) => &"event:Notify",
             Event::ImportPasswords => &"event:ImportPasswords",
+            Event::TranslateAction(..) => &"event:TranslateAction",
         }
     }
 
@@ -149,7 +152,8 @@ impl Event {
             | Event::ZoomChanged(id, _)
             | Event::Vault(id, _)
             | Event::Scrolled(id, ..)
-            | Event::Notify(id, _) => *id,
+            | Event::Notify(id, _)
+            | Event::TranslateAction(id, _) => *id,
             _ => 0,
         }
     }
@@ -590,6 +594,8 @@ impl WebTab {
             // Without it the word moves stay with the page and Ctrl+Left
             // does not switch spaces from it: nothing breaks.
             let _ = crate::text_focus::watch(&tab.webview, tab.typing.clone());
+            // Keep YouTube playback alive when switching tabs or Alt-Tabbing.
+            let _ = crate::youtube_keepalive::attach(&tab.webview);
             let typing = tab.typing.clone();
             let _ = crate::link_click::watch(&tab.webview, tab.link_press.clone());
             let link_press = tab.link_press.clone();
@@ -1024,6 +1030,27 @@ impl WebTab {
         self.shown = Some(parked);
         self.parked = Some(now);
         self.drawn = false;
+    }
+
+    /// Parks a background view off-screen while keeping it visible so WebView2
+    /// does not pause/throttle media playback (used for YouTube tabs).
+    pub fn keep_alive_offscreen(&mut self) {
+        if self.parked.is_some() {
+            return;
+        }
+        let mut bounds = RECT::default();
+        unsafe {
+            let _ = self.controller.Bounds(&mut bounds);
+        }
+        let width = (bounds.right - bounds.left).max(160);
+        let height = (bounds.bottom - bounds.top).max(90);
+        let offscreen = RECT { left: 0, top: -height - 1000, right: width, bottom: -1000 };
+        unsafe {
+            let _ = self.controller.SetBounds(offscreen);
+            let _ = self.controller.SetIsVisible(true);
+        }
+        self.shown = Some(offscreen);
+        self.parked = Some(std::time::Instant::now());
     }
 
     /// How long the view is parked, or `None` when it is not.

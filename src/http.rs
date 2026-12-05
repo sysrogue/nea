@@ -189,6 +189,74 @@ pub fn fetch(url: &str, limit: u64, sink: &mut dyn Write, etag: Option<&str>) ->
     }
 }
 
+/// Plain HTTP POST (HTTPS only) with a request body and content type.
+/// Returns the response body bytes up to `limit`.
+pub fn post_bytes(url: &str, content_type: &str, body: &[u8], limit: u64) -> Result<Vec<u8>, String> {
+    let parsed = parse(url).ok_or_else(|| format!("invalid address: {url}"))?;
+    if !allowed(&parsed) {
+        return Err(format!("https only: {url}"));
+    }
+    unsafe {
+        let agent = HSTRING::from("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        let session = open(
+            WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0),
+            "WinHttpOpen",
+        )?;
+        let _ = WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 20_000);
+        let connect =
+            open(WinHttpConnect(session.0, &HSTRING::from(parsed.host.as_str()), parsed.port, 0), "WinHttpConnect")?;
+        let flags = if parsed.secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
+        let request = open(
+            WinHttpOpenRequest(
+                connect.0,
+                &HSTRING::from("POST"),
+                &HSTRING::from(parsed.path.as_str()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                flags,
+            ),
+            "WinHttpOpenRequest",
+        )?;
+        let header: Vec<u16> = format!("Content-Type: {content_type}\r\n").encode_utf16().collect();
+        let len = body.len() as u32;
+        let ptr = if body.is_empty() { None } else { Some(body.as_ptr() as *const core::ffi::c_void) };
+        WinHttpSendRequest(request.0, Some(&header), ptr, len, len, 0)
+            .map_err(|e| format!("no connection ({})", e.code()))?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| format!("no response ({})", e.code()))?;
+        let mut status = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut u32 as *mut _),
+            &mut size,
+            std::ptr::null_mut(),
+        )
+        .map_err(|e| e.to_string())?;
+        if status != 200 {
+            return Err(format!("HTTP {status}"));
+        }
+        let mut out = Vec::new();
+        let mut buffer = vec![0u8; 32 * 1024];
+        let mut total = 0u64;
+        loop {
+            let mut read = 0u32;
+            WinHttpReadData(request.0, buffer.as_mut_ptr() as *mut _, buffer.len() as u32, &mut read)
+                .map_err(|e| e.to_string())?;
+            if read == 0 {
+                return Ok(out);
+            }
+            total += read as u64;
+            if total > limit {
+                return Err(format!("response larger than {limit} bytes"));
+            }
+            out.extend_from_slice(&buffer[..read as usize]);
+        }
+    }
+}
+
 /// The text of one response header, if the response has it.
 ///
 /// # Safety

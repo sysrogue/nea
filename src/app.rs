@@ -1044,6 +1044,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             with_app(|app| app.cover_pictures_ready());
             LRESULT(0)
         }
+        crate::translate::WM_APP_TRANSLATE => {
+            if with_app(|app| app.on_translate_results()).is_none() {
+                retry_later(hwnd, crate::translate::WM_APP_TRANSLATE, WPARAM(0), LPARAM(0));
+            }
+            LRESULT(0)
+        }
         bench_ui::WM_APP_DPI => {
             bench_ui::simulate_dpi(hwnd, wparam.0 as u32);
             LRESULT(0)
@@ -1958,7 +1964,7 @@ impl App {
     }
 
     fn keeps_awake(&self, url: &str) -> bool {
-        self.settings.keep_awake.contains(omnibox::display_host(url))
+        crate::youtube_keepalive::is_youtube(url) || self.settings.keep_awake.contains(omnibox::display_host(url))
     }
 
     /// Work that would make a click wait, done ahead while the person is
@@ -2386,6 +2392,10 @@ impl App {
                     self.store_page_request(id, request);
                     return;
                 }
+                if let Some(req) = crate::translate::parse_message(&json) {
+                    crate::translate::spawn_request(self.hwnd, id, req);
+                    return;
+                }
                 // A private tab hides nothing for good: curtain.json outlives it.
                 if !self.tabs.get(id).is_some_and(|t| t.private) {
                     let live = live_webs(&self.tabs);
@@ -2405,6 +2415,19 @@ impl App {
             Event::Extension(event) => self.on_extension_event(event),
             Event::Notify(id, message) => self.on_notify(id, message),
             Event::ImportPasswords => self.import_from_page(),
+            Event::TranslateAction(id, action) => {
+                if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live) {
+                    crate::translate::run_action(&web.webview, action);
+                }
+            }
+        }
+    }
+
+    fn on_translate_results(&mut self) {
+        for (id, result) in crate::translate::drain_results() {
+            if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live) {
+                crate::translate::apply_result(&web.webview, result);
+            }
         }
     }
 
@@ -2458,6 +2481,9 @@ impl App {
                     let _ = crate::download_watch::watch(&web.webview, id);
                 }
                 self.curtain.install(&web, id);
+                if let Some(env) = &self.env {
+                    let _ = crate::translate::attach(&web.webview, env, id);
+                }
                 crate::webstore::watch(&web.webview);
                 web.apply_privacy(self.settings.block_trackers);
                 if web.passwords {
