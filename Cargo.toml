@@ -4,7 +4,7 @@ version = "0.1.45"
 edition = "2024"
 description = "A browser for Windows: one row of tabs, one field and the page."
 license = "MIT"
-repository = "https://github.com/Agustin-Delgado/nea"
+repository = "https://github.com/sysrogue/nea"
 # `tests/` is the private test suite (a git submodule), not integration tests.
 # Its modules attach to `src` through `#[path]` hooks. Refer to build.rs.
 autotests = false

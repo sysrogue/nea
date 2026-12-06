@@ -2729,7 +2729,22 @@ mod scroll_tests {
             })
             .collect();
         let m = Metrics { scale: 1.0 };
-        let mut l = layout_chrome(&tabs, &[], 1200, 500, true, false, false, &m, Some(0), None, false, None, false);
+        let mut l = layout_chrome_with(
+            &tabs,
+            &[],
+            1200,
+            500,
+            true,
+            false,
+            false,
+            &m,
+            Some(0),
+            None,
+            false,
+            None,
+            false,
+            false,
+        );
         let s0 = l.apply_vertical_scroll(0, 1.0);
         assert_eq!(s0, 0);
         assert!(l.scroll_max > 0);
@@ -2742,9 +2757,47 @@ mod scroll_tests {
 
         // Scrolling down brings the last tab and new_tab into the viewport
         let max = l.scroll_max;
-        let mut l2 = layout_chrome(&tabs, &[], 1200, 500, true, false, false, &m, Some(0), None, false, None, false);
+        let mut l2 = layout_chrome_with(
+            &tabs,
+            &[],
+            1200,
+            500,
+            true,
+            false,
+            false,
+            &m,
+            Some(0),
+            None,
+            false,
+            None,
+            false,
+            false,
+        );
         let s1 = l2.apply_vertical_scroll(max + 500, 1.0);
         assert_eq!(s1, max);
         assert!(l2.new_tab.bottom <= l2.scroll_viewport.bottom + 1);
+
+        // With top toolbar enabled over vertical column, viewport spans strip.top..strip.bottom
+        let mut l3 = layout_chrome_with(
+            &tabs,
+            &[],
+            1200,
+            500,
+            true,
+            false,
+            false,
+            &m,
+            Some(0),
+            None,
+            false,
+            None,
+            false,
+            true,
+        );
+        let s3 = l3.apply_vertical_scroll(0, 1.0);
+        assert_eq!(s3, 0);
+        assert!(l3.scroll_max > 0);
+        assert!(l3.scroll_viewport.top > l3.strip.top);
+        assert!(l3.scroll_viewport.bottom <= l3.strip.bottom);
     }
 }

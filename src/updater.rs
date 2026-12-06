@@ -43,7 +43,7 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// GitHub account that publishes the releases (github.com/<owner>/nea).
 /// Empty means no updates: with no owner and no address in settings.json the
 /// updater never goes out.
-pub const RELEASES_OWNER: &str = "Agustin-Delgado";
+pub const RELEASES_OWNER: &str = "sysrogue";
 
 /// The time between two checks while the app runs. People keep the app
 /// open for days, so a check only at launch is not sufficient.
