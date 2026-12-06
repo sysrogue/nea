@@ -1371,11 +1371,7 @@ impl App {
     /// Mouse wheel over the vertical tab column: scrolls the tab list smoothly
     /// without triggering tab slide tweens.
     fn sidebar_wheel(&mut self, x: i32, y: i32, delta: i32) -> bool {
-        if self.locked()
-            || !self.layout.vertical
-            || self.layout.scroll_max <= 0
-            || !self.layout.strip.contains(x, y)
-        {
+        if self.locked() || !self.layout.vertical || self.layout.scroll_max <= 0 || !self.layout.strip.contains(x, y) {
             return false;
         }
         // Standard wheel notch = 120; scroll ~64 logical px per notch.

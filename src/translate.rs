@@ -15,8 +15,8 @@ use serde_json::Value;
 use webview2_com::{
     ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
     Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
-        ICoreWebView2, ICoreWebView2_11, ICoreWebView2Environment, ICoreWebView2Environment9,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, ICoreWebView2,
+        ICoreWebView2_11, ICoreWebView2Environment, ICoreWebView2Environment9,
     },
     take_pwstr,
 };
@@ -68,11 +68,7 @@ fn token() -> &'static str {
     TOKEN.get_or_init(|| {
         use std::hash::{BuildHasher, Hasher};
         let mut h1 = std::collections::hash_map::RandomState::new().build_hasher();
-        h1.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        );
+        h1.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
         let mut h2 = std::collections::hash_map::RandomState::new().build_hasher();
         h2.write_u32(std::process::id());
         format!("tr-{:016x}{:016x}", h1.finish(), h2.finish())
@@ -115,11 +111,9 @@ pub fn attach(webview: &ICoreWebView2, env: &ICoreWebView2Environment, tab_id: u
                 }
 
                 // Append a separator before our custom items.
-                if let Ok(sep) = env9.CreateContextMenuItem(
-                    &HSTRING::from(""),
-                    None,
-                    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
-                ) {
+                if let Ok(sep) =
+                    env9.CreateContextMenuItem(&HSTRING::from(""), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR)
+                {
                     let _ = items.InsertValueAtIndex(count, &sep);
                     count += 1;
                 }
@@ -150,11 +144,8 @@ pub fn attach(webview: &ICoreWebView2, env: &ICoreWebView2Environment, tab_id: u
                 }
 
                 // Always offer full-page translation (Chrome's "Türkçe diline çevir").
-                let page_label = if selection.is_empty() {
-                    "Türkçe diline çevir"
-                } else {
-                    "Sayfayı Türkçe'ye çevir"
-                };
+                let page_label =
+                    if selection.is_empty() { "Türkçe diline çevir" } else { "Sayfayı Türkçe'ye çevir" };
                 if let Ok(page_item) = env9.CreateContextMenuItem(
                     &HSTRING::from(page_label),
                     None,
@@ -227,11 +218,7 @@ pub fn run_action(webview: &ICoreWebView2, action: ContextAction) {
     };
     let script = inject::fill(
         SCRIPT,
-        &[
-            ("TOKEN", &inject::js_string(token())),
-            ("LANG", &inject::js_string(DEFAULT_TARGET_LANG)),
-            ("ACTION", &call),
-        ],
+        &[("TOKEN", &inject::js_string(token())), ("LANG", &inject::js_string(DEFAULT_TARGET_LANG)), ("ACTION", &call)],
     );
     inject::execute(webview, &script);
 }
@@ -278,9 +265,8 @@ pub fn spawn_request(hwnd: HWND, tab_id: u64, req: PageRequest) {
                 WorkerResult::Batch { id, translated: translate_batch(&texts, &tl) }
             }
             PageRequest::Selection { id, tl, text } => {
-                let res = translate_batch(&[text], &tl).and_then(|mut v| {
-                    v.pop().ok_or_else(|| "Boş çeviri yanıtı".to_string())
-                });
+                let res = translate_batch(&[text], &tl)
+                    .and_then(|mut v| v.pop().ok_or_else(|| "Boş çeviri yanıtı".to_string()));
                 WorkerResult::Selection { id, translated: res }
             }
         };
@@ -328,11 +314,7 @@ pub fn apply_result(webview: &ICoreWebView2, result: WorkerResult) {
 }
 
 fn sanitize_lang(raw: &str) -> String {
-    let clean: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .take(10)
-        .collect();
+    let clean: String = raw.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(10).collect();
     if clean.is_empty() { DEFAULT_TARGET_LANG.to_string() } else { clean }
 }
 

@@ -197,7 +197,9 @@ pub fn post_bytes(url: &str, content_type: &str, body: &[u8], limit: u64) -> Res
         return Err(format!("https only: {url}"));
     }
     unsafe {
-        let agent = HSTRING::from("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        let agent = HSTRING::from(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        );
         let session = open(
             WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0),
             "WinHttpOpen",
